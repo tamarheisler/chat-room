@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>צ'אט</title>
+<style>
+:root{--bg:#efeae2;--head:#075e54;--me:#d9fdd3;--other:#fff;--text:#111b21;--sub:#667781}
+@media (prefers-color-scheme:dark){:root{--bg:#0b141a;--head:#202c33;--me:#005c4b;--other:#202c33;--text:#e9edef;--sub:#8696a0}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font-family:system-ui,"Segoe UI",Arial,sans-serif;color:var(--text);background:var(--bg)}
+#login{height:100%;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;padding:20px}
+#login input,#login button{font:inherit;padding:12px 14px;border-radius:10px;border:1px solid #8885;width:min(320px,100%);background:var(--other);color:var(--text)}
+#login button{background:var(--head);color:#fff;border:0;cursor:pointer}
+#err{color:#d33;min-height:1.2em}
+#app{display:none;height:100%;flex-direction:column}
+header{background:var(--head);color:#fff;padding:12px 16px;padding-top:calc(12px + env(safe-area-inset-top,0px))}
+header b{display:block}
+header small{opacity:.8}
+#msgs{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:6px}
+.m{max-width:78%;padding:7px 10px;border-radius:10px;background:var(--other);box-shadow:0 1px 1px #0002;word-wrap:break-word;white-space:pre-wrap}
+.m.me{background:var(--me);align-self:flex-start}
+.m.ot{align-self:flex-end}
+.m img{display:block;max-width:100%;max-height:300px;border-radius:8px;margin:2px 0;cursor:zoom-in}
+.n{font-size:.75rem;font-weight:600;color:#06a;margin-bottom:2px}
+.t{font-size:.68rem;color:var(--sub);text-align:left;margin-top:2px}
+form{display:flex;gap:8px;padding:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px));background:var(--head)}
+form input[type=text]{flex:1;min-width:0;font:inherit;padding:11px 14px;border-radius:22px;border:0;background:var(--other);color:var(--text)}
+form button{width:44px;height:44px;flex:none;border-radius:50%;border:0;background:#25d366;color:#fff;font-size:1.2rem;cursor:pointer}
+form button.clip{background:transparent;font-size:1.4rem}
+#zoom{display:none;position:fixed;inset:0;background:#000d;align-items:center;justify-content:center;z-index:9}
+#zoom img{max-width:96%;max-height:96%}
+</style>
+</head>
+<body>
+<div id="login">
+  <h2>כניסה לצ'אט</h2>
+  <input id="name" placeholder="השם שלך" maxlength="20">
+  <input id="room" placeholder="שם החדר (למשל: משפחה)" maxlength="30">
+  <input id="pw" type="password" placeholder="סיסמה">
+  <button id="go">כניסה</button>
+  <div id="err"></div>
+</div>
+<div id="app">
+  <header><b id="title"></b><small id="status">מתחבר…</small></header>
+  <div id="msgs"></div>
+  <form id="f">
+    <button type="button" class="clip" id="clip" aria-label="תמונה">📎</button>
+    <input type="file" id="file" accept="image/*" hidden>
+    <input type="text" id="txt" placeholder="הקלד הודעה" autocomplete="off">
+    <button aria-label="שלח">➤</button>
+  </form>
+</div>
+<div id="zoom"><img alt=""></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const ls = (k) => localStorage.getItem(k) || '';
+let ws, me = ls('name'), room = ls('room'), pw = ls('pw'), typingTimer, lastTyping = 0;
+$('name').value = me; $('room').value = room;
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', name: me, room, password: pw }));
+  ws.onclose = () => { $('status').textContent = 'מנותק, מתחבר מחדש…'; setTimeout(connect, 2000); };
+  ws.onmessage = (e) => {
+    const d = JSON.parse(e.data);
+    if (d.type === 'denied') {
+      localStorage.removeItem('pw'); ws.onclose = null; ws.close();
+      $('app').style.display = 'none'; $('login').style.display = 'flex'; $('err').textContent = 'סיסמה שגויה';
+    } else if (d.type === 'history') {
+      $('login').style.display = 'none'; $('app').style.display = 'flex';
+      $('title').textContent = 'חדר: ' + room;
+      $('msgs').innerHTML = ''; d.messages.forEach(add);
+      $('msgs').scrollTop = $('msgs').scrollHeight;
+    } else if (d.type === 'msg') add(d.msg);
+    else if (d.type === 'online') $('status').textContent = 'מחוברים: ' + d.names.join(', ');
+    else if (d.type === 'typing') {
+      $('status').textContent = d.name + ' מקליד…';
+      clearTimeout(typingTimer); typingTimer = setTimeout(() => $('status').textContent = 'מחוברים', 1500);
+    }
+  };
+}
+
+function add(m) {
+  const box = $('msgs'), stick = box.scrollTop + box.clientHeight > box.scrollHeight - 120;
+  const el = document.createElement('div');
+  el.className = 'm ' + (m.name === me ? 'me' : 'ot');
+  if (m.name !== me) { const n = document.createElement('div'); n.className = 'n'; n.textContent = m.name; el.append(n); }
+  if (m.img) {
+    const i = document.createElement('img'); i.src = m.img; i.alt = 'תמונה';
+    i.onclick = () => { $('zoom').firstChild.src = m.img; $('zoom').style.display = 'flex'; };
+    i.onload = () => { if (stick) box.scrollTop = box.scrollHeight; };
+    el.append(i);
+  }
+  if (m.text) { const t = document.createElement('div'); t.textContent = m.text; el.append(t); }
+  const tm = document.createElement('div'); tm.className = 't';
+  tm.textContent = new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  el.append(tm); box.append(el);
+  if (stick || m.name === me) box.scrollTop = box.scrollHeight;
+}
+
+function shrink(file) { // מקטין תמונה ל-1000px ו-JPEG כדי שהשליחה תהיה מהירה
+  return new Promise((ok, fail) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, 1000 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = img.width * s; c.height = img.height * s;
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', 0.7));
+    };
+    img.onerror = fail; img.src = url;
+  });
+}
+
+$('go').onclick = () => {
+  me = $('name').value.trim(); room = $('room').value.trim(); pw = $('pw').value;
+  if (!me || !pw) return;
+  localStorage.setItem('name', me); localStorage.setItem('room', room); localStorage.setItem('pw', pw);
+  $('err').textContent = ''; connect();
+};
+$('f').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('txt').value.trim();
+  if (text && ws.readyState === 1) { ws.send(JSON.stringify({ type: 'msg', text })); $('txt').value = ''; }
+};
+$('clip').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const f = $('file').files[0]; $('file').value = '';
+  if (!f || ws.readyState !== 1) return;
+  try { ws.send(JSON.stringify({ type: 'msg', img: await shrink(f), text: '' })); }
+  catch { alert('לא הצלחתי לשלוח את התמונה'); }
+};
+$('txt').oninput = () => {
+  if (Date.now() - lastTyping > 1000 && ws.readyState === 1) { ws.send(JSON.stringify({ type: 'typing' })); lastTyping = Date.now(); }
+};
+$('zoom').onclick = () => $('zoom').style.display = 'none';
+if (me && pw) connect();
+</script>
+</body>
+</html>
